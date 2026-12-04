@@ -48,7 +48,8 @@ class QuarkusLifecycleTest {
     @JvmField
     @RegisterExtension
     val APPLICATION: QuarkusUnitTest = StandaloneLifecycleTestSupport.application(
-      TestSubscriptions::class.java, TestSubscription::class.java, TestRegistration::class.java, TestEvents::class.java,
+      TestSubscriptions::class.java, TestSubscription::class.java, TestRegistration::class.java,
+      TestSubscriptionRegistration::class.java, TestEvents::class.java,
       EarlyParticipant::class.java, DeliveryParticipant::class.java, AfterDeliveryParticipant::class.java,
       StoppedParticipant::class.java, SuppressedParticipant::class.java
     )
@@ -104,17 +105,22 @@ class TestSubscriptions : TaskSubscriptionApi {
 class TestSubscription : TaskSubscription
 
 @Singleton
-class TestRegistration @Inject constructor(private val expected: TestSubscriptions, private val events: TestEvents) {
-  private var handle: TaskSubscription? = null
+class TestRegistration @Inject constructor(
+  private val expected: TestSubscriptions,
+  private val events: TestEvents
+) : ProcessApplicationLifecycleParticipant {
+  private val registration = TestSubscriptionRegistration("example")
+
+  override fun getPhase() = ProcessApplicationPhase.STOPPING
+
+  override fun onPhase(context: ProcessApplicationLifecycleContext) = registration.release()
 
   fun infrastructureReady(@Observes event: ProcessApplicationInfrastructureReadyEvent) =
     record(event, ProcessApplicationPhase.INFRASTRUCTURE_READY, "infrastructure-ready")
 
   fun register(@Observes event: TaskSubscriptionRegistrationEvent) {
     assertThat(event.context.getTaskSubscriptionApi()).isSameAs(expected)
-    handle = event.context.getTaskSubscriptionApi().subscribeForTask(SubscribeForTaskCmd(
-      emptyMap(), TaskType.EXTERNAL, "example", emptySet(), TaskHandler { _, _ -> }, TaskTerminationHandler { }
-    )).join()
+    registration.register(event)
     record(event, ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION, "registration")
   }
 
@@ -127,7 +133,7 @@ class TestRegistration @Inject constructor(private val expected: TestSubscriptio
     record(event, ProcessApplicationPhase.RUNNING, "running")
 
   fun stopping(@Observes event: ProcessApplicationStoppingEvent) {
-    expected.unsubscribe(UnsubscribeFromTaskCmd(checkNotNull(handle))).join()
+    assertThat(expected.registered).isFalse()
     record(event, ProcessApplicationPhase.STOPPING, "stopping")
   }
 
@@ -139,6 +145,24 @@ class TestRegistration @Inject constructor(private val expected: TestSubscriptio
   private fun record(event: ProcessEngineApiLifecycleEvent, phase: Int, marker: String) {
     assertThat(event.context.getPhase()).isEqualTo(phase)
     events.record(marker)
+  }
+}
+
+class TestSubscriptionRegistration(private val key: String) {
+  private lateinit var api: TaskSubscriptionApi
+  private var handle: TaskSubscription? = null
+
+  fun register(event: TaskSubscriptionRegistrationEvent) {
+    api = event.context.getTaskSubscriptionApi()
+    handle = api.subscribeForTask(SubscribeForTaskCmd(
+      emptyMap(), TaskType.EXTERNAL, key, emptySet(), TaskHandler { _, _ -> }, TaskTerminationHandler { }
+    )).join()
+  }
+
+  fun release() {
+    val subscription = handle ?: return
+    api.unsubscribe(UnsubscribeFromTaskCmd(subscription)).join()
+    handle = null
   }
 }
 

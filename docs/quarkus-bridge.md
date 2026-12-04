@@ -37,14 +37,16 @@ participants it discovered for that phase. You do not need observer priority to 
 | `SUBSCRIPTION_REGISTRATION` | `TaskSubscriptionRegistrationEvent` | Register task subscriptions and wait for registration to finish. |
 | `SUBSCRIPTIONS_REGISTERED` | `TaskSubscriptionsRegisteredEvent` | The synchronous registration window has closed. |
 | `RUNNING` | `ProcessApplicationRunningEvent` | Startup participants have run, including any that start task delivery in this phase. |
-| `STOPPING` | `ProcessApplicationStoppingEvent` | Unsubscribe after same-phase participants have attempted to stop delivery. |
+| `STOPPING` | `ProcessApplicationStoppingEvent` | Observe shutdown after the bridge-discovered `STOPPING` participants have run. |
 | `STOPPED` | `ProcessApplicationStoppedEvent` | The lifecycle reaches its final boundary before CDI disposes application beans. |
 
 ## Register and release a subscription
 
-Use the bridge events, not raw Quarkus startup and shutdown events, to manage task subscriptions. Take the API from the registration event and
-wait for `subscribeForTask` to finish before returning. Keep the API and the returned handle for shutdown; the stopping context does not expose
-the subscription API.
+Use one `@ApplicationScoped` bean per subscription. Observe `TaskSubscriptionRegistrationEvent`, get the `TaskSubscriptionApi` from the event,
+call `subscribeForTask(...).join()`, and save the API and the returned handle. Implement `ProcessApplicationLifecycleParticipant` on the same
+bean and return `STOPPING` from `getPhase()`. In `onPhase()`, if you have a handle, use the saved API to call
+`unsubscribe(new UnsubscribeFromTaskCmd(handle)).join()`. Keep cleanup out of `ProcessApplicationStoppingEvent` observers: if one throws, CDI
+skips the rest.
 
 This Java example uses Process Engine API 1.8 to register an external task handler that completes `create-greeting` tasks with an output variable.
 It assumes your application supplies CDI beans for `TaskSubscriptionApi` and `ServiceTaskCompletionApi`. Inject the completion API into the
@@ -53,7 +55,9 @@ bean rather than the observer method because the handler can run after the obser
 ```java
 package org.acme;
 
-import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppingEvent;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleContext;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleParticipant;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase;
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.TaskSubscriptionRegistrationEvent;
 import dev.bpmcrafters.processengineapi.task.CompleteTaskCmd;
 import dev.bpmcrafters.processengineapi.task.ServiceTaskCompletionApi;
@@ -70,12 +74,15 @@ import java.util.Map;
 import java.util.Set;
 
 @ApplicationScoped
-public class GreetingSubscription {
-  @Inject
-  ServiceTaskCompletionApi completion;
-
+public class GreetingSubscription implements ProcessApplicationLifecycleParticipant {
+  private final ServiceTaskCompletionApi completion;
   private TaskSubscriptionApi subscriptions;
   private TaskSubscription handle;
+
+  @Inject
+  GreetingSubscription(ServiceTaskCompletionApi completion) {
+    this.completion = completion;
+  }
 
   void register(@Observes TaskSubscriptionRegistrationEvent event) {
     subscriptions = event.getContext().getTaskSubscriptionApi();
@@ -87,11 +94,18 @@ public class GreetingSubscription {
     )).join();
   }
 
-  void stop(@Observes ProcessApplicationStoppingEvent event) {
-    if (handle != null) {
-      subscriptions.unsubscribe(new UnsubscribeFromTaskCmd(handle)).join();
-      handle = null;
+  @Override
+  public int getPhase() {
+    return ProcessApplicationPhase.STOPPING;
+  }
+
+  @Override
+  public void onPhase(ProcessApplicationLifecycleContext context) {
+    if (handle == null) {
+      return;
     }
+    subscriptions.unsubscribe(new UnsubscribeFromTaskCmd(handle)).join();
+    handle = null;
   }
 }
 ```

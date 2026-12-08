@@ -9,7 +9,9 @@ import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationRunn
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppingEvent
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessEngineApiLifecycleEvent
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.TaskSubscriptionRegistrationEvent
 import dev.bpmcrafters.processengineapi.task.TaskSubscriptionApi
+import dev.bpmcrafters.processengineapi.task.UnsubscribeFromTaskCmd
 import io.quarkus.runtime.ShutdownEvent
 import io.quarkus.runtime.StartupEvent
 import jakarta.enterprise.event.Event
@@ -100,6 +102,61 @@ class QuarkusLifecycleDriverTest {
       ProcessApplicationPhase.RUNNING, ProcessApplicationPhase.STOPPING, ProcessApplicationPhase.STOPPED
     )
     assertThat(fixture.lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.STOPPED)
+  }
+
+  @Test
+  fun `a recorded Exception from a manually registered participant releases subscriptions without replay`() {
+    val subscriptions = TestSubscriptions()
+    val registration = TestSubscriptionRegistration("example")
+    val fixture = Fixture { event, _ ->
+      if (event is TaskSubscriptionRegistrationEvent) registration.register(event)
+    }
+    val failure = IllegalStateException("manual startup failure")
+    var runningCallbacks = 0
+    var stoppingCallbacks = 0
+    var unsubscribeCalls = 0
+    whenever(fixture.subscriptions.get()).thenReturn(object : TaskSubscriptionApi by subscriptions {
+      override fun unsubscribe(cmd: UnsubscribeFromTaskCmd) = run {
+        unsubscribeCalls++
+        subscriptions.unsubscribe(cmd)
+      }
+    })
+    fixture.lifecycle.register(object : ProcessApplicationLifecycleParticipant {
+      override fun getPhase() = ProcessApplicationPhase.RUNNING
+
+      override fun onPhase(context: ProcessApplicationLifecycleContext) {
+        runningCallbacks++
+        assertThat(subscriptions.registered).isTrue()
+        throw failure
+      }
+    })
+    fixture.lifecycle.register(object : ProcessApplicationLifecycleParticipant {
+      override fun getPhase() = ProcessApplicationPhase.STOPPING
+
+      override fun onPhase(context: ProcessApplicationLifecycleContext) {
+        stoppingCallbacks++
+        registration.release()
+      }
+    })
+
+    fun assertRolledBack() {
+      assertThat(runningCallbacks).isEqualTo(1)
+      assertThat(stoppingCallbacks).isEqualTo(1)
+      assertThat(unsubscribeCalls).isEqualTo(1)
+      assertThat(subscriptions.registered).isFalse()
+      assertThat(failure.suppressed).isEmpty()
+      assertThat(fixture.phases).containsExactly(
+        ProcessApplicationPhase.INFRASTRUCTURE_READY, ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION,
+        ProcessApplicationPhase.SUBSCRIPTIONS_REGISTERED, ProcessApplicationPhase.STOPPING, ProcessApplicationPhase.STOPPED
+      )
+      assertThat(fixture.lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.STOPPED)
+    }
+
+    assertThatThrownBy { fixture.driver.start(StartupEvent()) }.isSameAs(failure)
+    assertRolledBack()
+    fixture.driver.shutdown(ShutdownEvent())
+    fixture.driver.beforeDestroy("Arc teardown")
+    assertRolledBack()
   }
 
   @Test

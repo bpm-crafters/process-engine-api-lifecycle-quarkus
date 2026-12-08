@@ -114,3 +114,15 @@ public class GreetingSubscription implements ProcessApplicationLifecycleParticip
 
 For adapter hooks or custom phases, implement `ProcessApplicationLifecycleParticipant` in a CDI bean. Return the phase from `getPhase()` and
 perform the work in `onPhase(context)`.
+
+### Startup failure and cleanup
+
+When a participant's startup `onPhase()` callback throws an `Exception`, the default Process Engine API 1.8 coordinator records it. The bridge
+requests `STOPPED`, and the coordinator normally runs `STOPPING` and `STOPPED` without rerunning startup callbacks. A `STOPPING` participant can
+release a subscription acquired before the failure. The bridge rethrows the original exception.
+
+If a participant registered directly with `ProcessApplicationLifecycle.register(...)` throws a JVM `Error` during startup, the 1.8 coordinator
+does not record it. The bridge deliberately skips the coordinator transition to `STOPPED` to avoid rerunning startup callbacks. As a result,
+`STOPPING` and `STOPPED` callbacks do not run, and previously acquired subscriptions can remain active. This limitation applies to direct
+registrations, not to callbacks the bridge wraps for CDI. See [upstream PR #340](https://github.com/bpm-crafters/process-engine-api/pull/340)
+for the coordinator work on this case.

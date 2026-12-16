@@ -6,4 +6,7 @@
 
 ## Documentation
 
+The [Quarkus lifecycle bridge guide](docs/quarkus-bridge.md) shows how to add the standalone Maven dependency, observe lifecycle phases,
+and register task subscriptions.
+
 The documentation is available in the [Process Engine API documentation](https://bpm-crafters.github.io/process-engine-api-docs/stable/) and its [documentation repository](https://github.com/bpm-crafters/process-engine-api-docs).

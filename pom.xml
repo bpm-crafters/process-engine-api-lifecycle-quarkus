@@ -11,7 +11,7 @@
 
   <groupId>dev.bpm-crafters.process-engine-api</groupId>
   <artifactId>process-engine-api-lifecycle-quarkus</artifactId>
-  <version>2026.12.1-SNAPSHOT</version>
+  <version>2026.12.1</version>
   <name>Process Engine API Quarkus Lifecycle</name>
   <description>Quarkus bridge for the Process Engine API lifecycle.</description>
   <url>https://github.com/bpm-crafters/process-engine-api-lifecycle-quarkus/</url>
